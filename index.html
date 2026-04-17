@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>3D模型查看器</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>3D</text></svg>">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div id="loading-overlay">
+    <div id="loading-box">
+      <div class="spinner"></div>
+      <div class="loading-text">正在加载模型...</div>
+      <div class="loading-detail" id="loading-detail"></div>
+    </div>
+  </div>
+
+  <div id="controls">
+    <div id="model-list">
+      <h3>模型列表</h3>
+      <div class="import-hint">
+        提示：导入OBJ文件时，可同时选择对应的MTL和BIP文件
+      </div>
+      <!-- 模型按钮由 config.json 动态生成 -->
+      <input type="file" id="model-file-input" accept=".obj,.stl,.mtl,.bip" multiple style="display: none;">
+      <button onclick="document.getElementById('model-file-input').click()">+ 导入模型（可多选OBJ+MTL+BIP）</button>
+    </div>
+  </div>
+  
+  <div id="render-controls">
+    <div class="control-group">
+      <button id="light-toggle" onclick="toggleLight()" data-state="on">💡 开灯</button>
+    </div>
+    
+    <div class="control-group">
+      <button id="record-btn" onclick="toggleRecording()" data-state="idle">🎬 一键录制</button>
+    </div>
+    
+    <div class="control-group">
+      <button id="auto-view" onclick="autoAdjustView()">自动视角</button>
+    </div>
+    
+    <div class="control-group">
+      <button id="auto-rotate" onclick="toggleAutoRotate()" data-state="rotate">自动左转</button>
+    </div>
+    
+    <div class="control-group">
+      <div class="light-slider-group">
+        <div class="light-slider-label">
+          <span>旋转速度</span>
+          <span class="light-slider-value" style="cursor:pointer;" id="rotation-speed-value" title="点击恢复默认">10°/s</span>
+        </div>
+        <input type="range" class="rotation-slider" id="rotation-speed-slider" min="1" max="60" step="1" value="10">
+      </div>
+    </div>
+    
+    <div class="control-group">
+      <button id="perspective-toggle" onclick="togglePerspective()">关闭透视</button>
+    </div>
+    
+    <div class="separator"></div>
+    
+    <div class="control-group">
+      <div class="shading-buttons">
+        <button class="active" id="shading-mode-shaded" onclick="setRenderMode('shaded')">着色</button>
+        <button id="shading-mode-wireframe" onclick="setRenderMode('wireframe')">线框</button>
+        <button id="shading-mode-shaded-wireframe" onclick="setRenderMode('shaded-wireframe')">着色线框</button>
+      </div>
+    </div>
+    
+    <div class="separator"></div>
+    
+    <div class="control-group">
+      <div style="font-size:13px;font-weight:600;margin-bottom:6px;text-align:center;">灯光亮度</div>
+      
+      <div class="light-slider-group">
+        <div class="light-slider-label">
+          <span>主光</span>
+          <span class="light-slider-value" id="key-light-value">1.20</span>
+        </div>
+        <input type="range" class="key-slider" id="key-light-slider" min="0" max="3" step="0.05" value="1.2">
+      </div>
+      
+      <div class="light-slider-group">
+        <div class="light-slider-label">
+          <span>补光</span>
+          <span class="light-slider-value" id="fill-light-value">0.50</span>
+        </div>
+        <input type="range" class="fill-slider" id="fill-light-slider" min="0" max="3" step="0.05" value="0.5">
+      </div>
+      
+      <div class="light-slider-group">
+        <div class="light-slider-label">
+          <span>背光</span>
+          <span class="light-slider-value" id="rim-light-value">0.70</span>
+        </div>
+        <input type="range" class="rim-slider" id="rim-light-slider" min="0" max="3" step="0.05" value="0.7">
+      </div>
+    </div>
+    
+    <div class="separator"></div>
+    
+    <div id="wireframe-color-section" class="control-group">
+      <div class="spectrum-slider-label">
+        <span>线框颜色</span>
+        <span class="spectrum-color-preview" id="wireframe-color-preview" style="background:#00ff00;"></span>
+      </div>
+      <input type="range" id="wireframe-color-slider" min="0" max="390" step="1" value="120">
+      <div style="font-size:11px;color:#999;text-align:center;">关灯+线框模式时可用</div>
+    </div>
+  </div>
+
+  <!-- 导入 Three.js 模块 -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

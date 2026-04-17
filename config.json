@@ -1,0 +1,13 @@
+{
+  "version": "1.0.0",
+  "models": [
+    {
+      "name": "NMRL-N曳引系统",
+      "file": "NMRL-N曳引系统.obj"
+    },
+    {
+      "name": "机架",
+      "file": "机架.obj"
+    }
+  ]
+}

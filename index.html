@@ -19,11 +19,11 @@
     <div id="model-list">
       <h3>模型列表</h3>
       <div class="import-hint">
-        提示：导入OBJ文件时，可同时选择对应的MTL和BIP文件
+        提示：导入OBJ/GLTF时，可同时选择对应的MTL和BIP文件以获得准确材质
       </div>
       <!-- 模型按钮由 config.json 动态生成 -->
-      <input type="file" id="model-file-input" accept=".obj,.stl,.mtl,.bip" multiple style="display: none;">
-      <button onclick="document.getElementById('model-file-input').click()">+ 导入模型（可多选OBJ+MTL+BIP）</button>
+      <input type="file" id="model-file-input" accept=".obj,.stl,.gltf,.glb,.mtl,.bip" multiple style="display: none;">
+      <button onclick="document.getElementById('model-file-input').click()">+ 导入模型（OBJ/STL/GLTF+MTL+BIP）</button>
     </div>
   </div>
   

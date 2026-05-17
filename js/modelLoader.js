@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import {
   scene, modelGroup, renderer, controls,
   perspectiveCamera, orthographicCamera,
-  getActiveCamera,
+  getActiveCamera, getEnvMap,
 } from './scene.js';
 import { showLoading, hideLoading, updateLoadingDetail, disposeModel, registerBlobUrl, updateModelButtonHighlight, getOriginalMaterials } from './resources.js';
 import { clearAllWireframes, applyRenderMode, getCurrentRenderMode } from './renderMode.js';
@@ -374,6 +375,303 @@ function loadStlModel(url, ext) {
   );
 }
 
+// ========== 加载 GLTF/GLB 文件 ==========
+function loadGltfModel(url, ext, bipTextFromUpload = null) {
+  console.log(`🔄 加载GLTF文件: ${url}`);
+  updateLoadingDetail('正在加载GLTF文件...');
+
+  // 尝试自动查找 BIP 文件
+  let bipPromise;
+  if (bipTextFromUpload) {
+    bipPromise = Promise.resolve(bipTextFromUpload);
+  } else if (!url.startsWith('blob:')) {
+    const bipUrl = url.replace(/\.(gltf|glb)$/i, '.bip');
+    console.log(`🔍 尝试查找BIP文件: ${bipUrl}`);
+    bipPromise = fetch(bipUrl).then(res => {
+      if (res.ok) return res.text();
+      return null;
+    }).catch(() => null);
+  } else {
+    bipPromise = Promise.resolve(null);
+  }
+
+  bipPromise.then(bipText => {
+    let bipData = null;
+    if (bipText) {
+      console.log('📦 发现BIP文件，解析KeyShot材质信息...');
+      bipData = parseBipFile(bipText);
+    }
+
+    const gltfLoader = new GLTFLoader();
+    gltfLoader.load(
+      url,
+      (gltf) => {
+        console.log('✅ GLTF文件加载成功');
+        const object = gltf.scene;
+        processLoadedObject(object, url, bipData, ext);
+      },
+      (progress) => {
+        if (progress.lengthComputable) {
+          const percent = Math.round((progress.loaded / progress.total) * 100);
+          updateLoadingDetail(`GLTF加载进度: ${percent}%`);
+          if (percent % 10 === 0) console.log(`📥 GLTF加载进度: ${percent}%`);
+        }
+      },
+      (error) => {
+        console.error('❌ GLTF加载失败:', error);
+        hideLoading();
+        isLoadingModel = false;
+        alert(`GLTF加载失败：${url}\n${error.message || error}`);
+      }
+    );
+  });
+}
+
+// 将 BIP shader 数据转换为 MeshStandardMaterial (PBR)
+function createPbrMaterialFromBipShader(shader) {
+  const diffuse = shader.diffuse || shader.color || shader.base || { r: 0.87, g: 0.87, b: 0.87 };
+  const specular = shader.specular || { r: 0.04, g: 0.04, b: 0.04 };
+  const roughness = shader.roughness !== null && shader.roughness !== undefined ? shader.roughness : 0.5;
+  const alpha = shader.alpha !== null && shader.alpha !== undefined ? shader.alpha : 1.0;
+
+  // 根据 BIP shader 类型推导 PBR 参数
+  let metalness = 0.0;
+  let pbrRoughness = roughness;
+  let baseColor = new THREE.Color(diffuse.r, diffuse.g, diffuse.b);
+  let clearcoat = 0.0;
+  let clearcoatRoughness = 0.1;
+
+  if (shader.type === 'lux_metal') {
+    // 金属材质：高金属度，颜色来自金属色
+    metalness = 1.0;
+    const metalColor = shader.color || specular;
+    baseColor = new THREE.Color(metalColor.r, metalColor.g, metalColor.b);
+    pbrRoughness = Math.max(0.05, roughness);
+  } else if (shader.type === 'metallic_paint') {
+    // 金属漆：中等金属度，有 clearcoat
+    metalness = shader.metalCoverage !== null && shader.metalCoverage !== undefined ? shader.metalCoverage : 0.5;
+    if (shader.base) baseColor = new THREE.Color(shader.base.r, shader.base.g, shader.base.b);
+    clearcoat = 1.0;
+    clearcoatRoughness = shader.metalRoughness !== null && shader.metalRoughness !== undefined
+      ? shader.metalRoughness : 0.1;
+    pbrRoughness = Math.max(0.1, roughness);
+  } else if (shader.type === 'lux_advanced') {
+    // 高级材质：使用 diffuse 作为基础色
+    if (shader.fresnel) {
+      metalness = 0.3;
+    }
+    pbrRoughness = Math.max(0.05, roughness);
+  } else {
+    // 默认/塑料类：非金属
+    metalness = 0.0;
+    pbrRoughness = Math.max(0.1, roughness);
+  }
+
+  if (shader.glossy === false) {
+    pbrRoughness = Math.max(pbrRoughness, 0.8);
+  }
+
+  // 优先使用 MeshPhysicalMaterial（支持 clearcoat），否则 Standard
+  let material;
+  const envMap = getEnvMap();
+
+  if (clearcoat > 0) {
+    material = new THREE.MeshPhysicalMaterial({
+      color: baseColor,
+      metalness: metalness,
+      roughness: pbrRoughness,
+      clearcoat: clearcoat,
+      clearcoatRoughness: clearcoatRoughness,
+      opacity: alpha,
+      transparent: alpha < 1.0,
+      side: THREE.DoubleSide,
+      envMap: envMap,
+      envMapIntensity: 1.0,
+    });
+  } else {
+    material = new THREE.MeshStandardMaterial({
+      color: baseColor,
+      metalness: metalness,
+      roughness: pbrRoughness,
+      opacity: alpha,
+      transparent: alpha < 1.0,
+      side: THREE.DoubleSide,
+      envMap: envMap,
+      envMapIntensity: 1.0,
+    });
+  }
+
+  return material;
+}
+
+// GLTF 模型性能优化：合并同材质网格
+function optimizeGltfModel(object) {
+  const meshGroups = new Map(); // 按 material 分组
+  let totalMeshes = 0;
+  let totalVertices = 0;
+
+  // 收集所有 Mesh
+  object.traverse(child => {
+    if (child.isMesh) {
+      totalMeshes++;
+      const geo = child.geometry;
+      if (geo.index) totalVertices += geo.index.count / 3;
+      else if (geo.attributes.position) totalVertices += geo.attributes.position.count / 3;
+
+      // 按材质 UUID 分组合并
+      const matKey = Array.isArray(child.material)
+        ? child.material.map(m => m.uuid).join('|')
+        : child.material.uuid;
+
+      if (!meshGroups.has(matKey)) {
+        meshGroups.set(matKey, { material: child.material, meshes: [] });
+      }
+      meshGroups.get(matKey).meshes.push(child);
+    }
+  });
+
+  console.log(`📊 GLTF优化前: ${totalMeshes} 个Mesh, ${meshGroups.size} 种材质`);
+
+  // 对每种材质合并几何体
+  const mergedObjects = [];
+  for (const [matKey, group] of meshGroups) {
+    if (group.meshes.length <= 1) {
+      // 单个 mesh 不需要合并，直接保留
+      mergedObjects.push(group.meshes[0]);
+      continue;
+    }
+
+    const geometries = [];
+    let hasAnyTransform = false;
+
+    for (const mesh of group.meshes) {
+      // 考虑 mesh 的世界变换
+      mesh.updateMatrixWorld(true);
+      const geo = mesh.geometry.clone();
+      if (!geo.attributes.normal) {
+        geo.computeVertexNormals();
+      }
+      geo.applyMatrix4(mesh.matrixWorld);
+      geometries.push(geo);
+      if (!mesh.matrixWorld.equals(new THREE.Matrix4())) {
+        hasAnyTransform = true;
+      }
+    }
+
+    try {
+      const mergedGeo = THREE.BufferGeometryUtils
+        ? THREE.BufferGeometryUtils.mergeGeometries(geometries)
+        : mergeBufferGeometries(geometries);
+
+      if (mergedGeo) {
+        const mergedMesh = new THREE.Mesh(mergedGeo, group.material);
+        mergedMesh.userData.isMerged = true;
+        mergedObjects.push(mergedMesh);
+
+        // 清理原始几何体
+        geometries.forEach(g => g.dispose());
+      } else {
+        // 合并失败，保留原始 mesh
+        mergedObjects.push(...group.meshes);
+      }
+    } catch (e) {
+      console.warn('⚠️ 几何体合并失败，保留原始Mesh:', e);
+      mergedObjects.push(...group.meshes);
+    }
+  }
+
+  // 如果有合并操作，重建对象层级
+  if (mergedObjects.length < totalMeshes) {
+    // 保留原始对象的 userData 和 name
+    const newGroup = new THREE.Group();
+    newGroup.name = object.name;
+    newGroup.userData = object.userData;
+
+    for (const mesh of mergedObjects) {
+      // 如果 mesh 已有 parent，先移除
+      if (mesh.parent) mesh.parent.remove(mesh);
+      newGroup.add(mesh);
+    }
+
+    console.log(`✅ GLTF优化后: ${mergedObjects.length} 个Mesh (原${totalMeshes})`);
+    return newGroup;
+  }
+
+  return object;
+}
+
+// 简易几何体合并（不依赖 BufferGeometryUtils）
+function mergeBufferGeometries(geometries) {
+  if (geometries.length === 0) return null;
+
+  // 计算总顶点数和索引数
+  let totalVertices = 0;
+  let totalIndices = 0;
+  let hasIndex = false;
+
+  for (const geo of geometries) {
+    const posAttr = geo.attributes.position;
+    if (!posAttr) continue;
+    totalVertices += posAttr.count;
+    if (geo.index) {
+      hasIndex = true;
+      totalIndices += geo.index.count;
+    }
+  }
+
+  if (totalVertices === 0) return null;
+
+  // 合并 position
+  const positions = new Float32Array(totalVertices * 3);
+  const normals = geometries[0].attributes.normal ? new Float32Array(totalVertices * 3) : null;
+  let vertexOffset = 0;
+
+  for (const geo of geometries) {
+    const posAttr = geo.attributes.position;
+    if (!posAttr) continue;
+
+    positions.set(new Float32Array(posAttr.array), vertexOffset * 3);
+
+    if (normals && geo.attributes.normal) {
+      normals.set(new Float32Array(geo.attributes.normal.array), vertexOffset * 3);
+    }
+
+    vertexOffset += posAttr.count;
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  if (normals) merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+
+  // 合并索引
+  if (hasIndex) {
+    const indices = new Uint32Array(totalIndices > 0 ? totalIndices : totalVertices);
+    let idxOffset = 0;
+    let vOffset = 0;
+
+    for (const geo of geometries) {
+      const posAttr = geo.attributes.position;
+      if (!posAttr) continue;
+
+      if (geo.index) {
+        const srcIndices = geo.index.array;
+        for (let i = 0; i < srcIndices.length; i++) {
+          indices[idxOffset++] = srcIndices[i] + vOffset;
+        }
+      } else {
+        for (let i = 0; i < posAttr.count; i++) {
+          indices[idxOffset++] = vOffset + i;
+        }
+      }
+      vOffset += posAttr.count;
+    }
+
+    merged.setIndex(new THREE.BufferAttribute(indices.slice(0, idxOffset), 1));
+  }
+
+  return merged;
+}
+
 // ========== 加载 MTL + OBJ ==========
 function loadMtlAndObj(mtlUrl, objUrl, ext, bipTextFromUpload = null) {
   console.log(`📥 加载MTL文件: ${mtlUrl}`);
@@ -500,10 +798,12 @@ export function loadModel(url, forcedExt = null, mtlUrl = null, mtlFile = null, 
     }
   } else if (ext === 'stl') {
     loadStlModel(url, ext);
+  } else if (ext === 'gltf' || ext === 'glb') {
+    loadGltfModel(url, ext, bipText);
   } else {
     hideLoading();
     isLoadingModel = false;
-    alert('仅支持 .obj 或 .stl 格式！');
+    alert('仅支持 .obj、.stl、.gltf 或 .glb 格式！');
     return;
   }
 }
@@ -587,6 +887,81 @@ function processLoadedObject(object, url, materialMap, ext = null) {
     object.traverse(o => {
       if (o.isMesh) applyRenderMode(o, getCurrentRenderMode());
     });
+  } else if (fileExt === 'gltf' || fileExt === 'glb') {
+    const envMap = getEnvMap();
+
+    // 如果有 BIP 数据，用 BIP 材质替换 GLTF 默认材质
+    if (materialMap && materialMap.shaderList && materialMap.shaderList.length > 0) {
+      console.log(`🎨 使用BIP材质替换GLTF默认材质 (${materialMap.shaderList.length} 个着色器)`);
+
+      // 收集所有 mesh，按顺序分配 BIP shader
+      const meshList = [];
+      object.traverse(child => { if (child.isMesh) meshList.push(child); });
+
+      meshList.forEach((child, meshIndex) => {
+        // 尝试按材质名称匹配 BIP shader，否则按索引
+        let shader = null;
+
+        if (child.material && child.material.name && materialMap.materialProps) {
+          shader = materialMap.materialProps[child.material.name];
+        }
+
+        if (!shader) {
+          // 按索引匹配
+          const shaderIndex = meshIndex % materialMap.shaderList.length;
+          shader = materialMap.shaderList[shaderIndex];
+        }
+
+        if (shader) {
+          const newMat = createPbrMaterialFromBipShader(shader);
+          child.material = newMat;
+        } else {
+          // 无 BIP 匹配，为默认材质添加环境贴图
+          if (Array.isArray(child.material)) {
+            child.material.forEach(m => {
+              m.side = THREE.DoubleSide;
+              if (!m.envMap) m.envMap = envMap;
+            });
+          } else if (child.material) {
+            child.material.side = THREE.DoubleSide;
+            if (!child.material.envMap) child.material.envMap = envMap;
+          }
+        }
+        applyRenderMode(child, getCurrentRenderMode());
+      });
+    } else {
+      // 无 BIP 数据，保留 GLTF 原始 PBR 材质，补充环境贴图
+      object.traverse(child => {
+        if (child.isMesh) {
+          if (Array.isArray(child.material)) {
+            child.material.forEach(m => {
+              m.side = THREE.DoubleSide;
+              if (!m.envMap) m.envMap = envMap;
+              m.envMapIntensity = 0.8;
+            });
+          } else if (child.material) {
+            child.material.side = THREE.DoubleSide;
+            if (!child.material.envMap) child.material.envMap = envMap;
+            child.material.envMapIntensity = 0.8;
+          }
+          applyRenderMode(child, getCurrentRenderMode());
+        }
+      });
+    }
+
+    // 性能优化：合并同材质网格
+    updateLoadingDetail('正在优化模型几何体...');
+    const optimizedObject = optimizeGltfModel(object);
+    if (optimizedObject !== object) {
+      modelGroup.remove(object);
+      // 重新居中
+      const optBox = new THREE.Box3().setFromObject(optimizedObject);
+      const optCenter = optBox.getCenter(new THREE.Vector3());
+      optimizedObject.position.x -= optCenter.x;
+      optimizedObject.position.y -= optCenter.y;
+      optimizedObject.position.z -= optCenter.z;
+      modelGroup.add(optimizedObject);
+    }
   }
 
   adjustCameraToFitObject(object);
@@ -595,6 +970,8 @@ function processLoadedObject(object, url, materialMap, ext = null) {
     console.log(`✅ OBJ模型加载完成 | 材质数量: ${Object.keys(materialMap || {}).length}`);
   } else if (fileExt === 'stl') {
     console.log('✅ STL模型加载完成');
+  } else if (fileExt === 'gltf' || fileExt === 'glb') {
+    console.log('✅ GLTF模型加载完成');
   }
 
   currentModelId = url;
@@ -652,7 +1029,7 @@ export function handleFileSelect(event) {
     const fileExtension = fileName.split('.').pop().toLowerCase();
     const baseName = fileName.replace(/\.[^/.]+$/, "");
 
-    if (fileExtension === 'obj' || fileExtension === 'stl') {
+    if (fileExtension === 'obj' || fileExtension === 'stl' || fileExtension === 'gltf' || fileExtension === 'glb') {
       modelFiles.push(file);
     } else if (fileExtension === 'mtl') {
       mtlFiles.set(baseName, file);
@@ -662,7 +1039,7 @@ export function handleFileSelect(event) {
   }
 
   if (modelFiles.length === 0) {
-    alert('请至少选择一个 .obj 或 .stl 文件！');
+    alert('请至少选择一个 .obj、.stl、.gltf 或 .glb 文件！');
     return;
   }
 
@@ -700,7 +1077,7 @@ export function loadModelFromLocalFile(fileId) {
       mtlUrl = URL.createObjectURL(fileObj.mtlFile);
       console.log(`✅ 找到对应的MTL文件: ${fileObj.mtlFile.name}`);
     } else {
-      console.log(`⚠️ 未找到对应的MTL文件，将使用默认浅灰色材质`);
+      console.log(`⚠️ 未找到对应的MTL文件，将使用默认材质`);
     }
 
     if (fileObj.bipFile) {
@@ -724,6 +1101,10 @@ export function addModelButton(fileName, fileId, fileExt) {
     if (existingButtons[i].dataset.filename === fileName) return;
   }
 
+  const wrapper = document.createElement('div');
+  wrapper.className = 'model-btn-wrapper';
+  wrapper.dataset.fileid = fileId;
+
   const newButton = document.createElement('button');
   newButton.textContent = fileName;
   newButton.className = 'dynamic-model-btn';
@@ -734,13 +1115,38 @@ export function addModelButton(fileName, fileId, fileExt) {
     loadModelFromLocalFile(fileId);
   };
 
+  const deleteBtn = document.createElement('span');
+  deleteBtn.className = 'model-btn-delete';
+  deleteBtn.textContent = '×';
+  deleteBtn.title = '删除此模型';
+  deleteBtn.onclick = function(e) {
+    e.stopPropagation();
+    removeModelButton(fileId, fileName);
+  };
+
+  wrapper.appendChild(newButton);
+  wrapper.appendChild(deleteBtn);
+
   const importButton = Array.from(modelList.children).find(child =>
-    child.tagName === 'BUTTON' && child.textContent === '+ 导入模型（可多选OBJ+MTL+BIP）'
+    child.tagName === 'BUTTON' && child.textContent === '+ 导入模型（OBJ/STL/GLTF+MTL+BIP）'
   );
 
   if (importButton) {
-    modelList.insertBefore(newButton, importButton);
+    modelList.insertBefore(wrapper, importButton);
   } else {
-    modelList.appendChild(newButton);
+    modelList.appendChild(wrapper);
+  }
+}
+
+export function removeModelButton(fileId, fileName) {
+  const modelList = document.getElementById('model-list');
+  const wrapper = modelList.querySelector(`.model-btn-wrapper[data-fileid="${fileId}"]`);
+  if (wrapper) {
+    wrapper.remove();
+  }
+  // 清理 fileCache
+  if (fileCache.has(fileId)) {
+    fileCache.delete(fileId);
+    console.log(`🗑️ 已从列表移除: ${fileName}`);
   }
 }

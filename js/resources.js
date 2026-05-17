@@ -64,7 +64,11 @@ function disposeMaterial(mat) {
   if (!mat) return;
   const textureProps = ['map', 'lightMap', 'bumpMap', 'normalMap',
     'specularMap', 'envMap', 'alphaMap', 'aoMap', 'displacementMap',
-    'emissiveMap', 'gradientMap', 'roughnessMap', 'metalnessMap'];
+    'emissiveMap', 'gradientMap', 'roughnessMap', 'metalnessMap',
+    'sheenColorMap', 'sheenRoughnessMap', 'clearcoatMap',
+    'clearcoatNormalMap', 'clearcoatRoughnessMap', 'iridescenceMap',
+    'iridescenceThicknessMap', 'specularColorMap', 'specularIntensityMap',
+    'transmissionMap', 'thicknessMap', 'anisotropyMap'];
   textureProps.forEach(prop => {
     if (mat[prop] && mat[prop].isTexture) {
       mat[prop].dispose();

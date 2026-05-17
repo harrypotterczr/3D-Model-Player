@@ -20,6 +20,7 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.2;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
 document.body.appendChild(renderer.domElement);
 
 const controls = new OrbitControls(state.activeCamera, renderer.domElement);
@@ -47,6 +48,30 @@ const allLights = [hemiLight, keyLight, fillLight, rimLight];
 const modelGroup = new THREE.Group();
 scene.add(modelGroup);
 const clock = new THREE.Clock();
+
+// 生成环境贴图用于 PBR 材质反射
+let envMap = null;
+function generateEnvMap() {
+  const pmremGenerator = new THREE.PMREMGenerator(renderer);
+  pmremGenerator.compileEquirectangularShader();
+  // 用一个简单的渐变环境场景
+  const envScene = new THREE.Scene();
+  const envLight1 = new THREE.DirectionalLight(0xffffff, 2.0);
+  envLight1.position.set(5, 10, 7);
+  envScene.add(envLight1);
+  const envLight2 = new THREE.DirectionalLight(0xddeeff, 1.0);
+  envLight2.position.set(-7, 3, -5);
+  envScene.add(envLight2);
+  const envLight3 = new THREE.HemisphereLight(0xffffff, 0x444444, 1.5);
+  envScene.add(envLight3);
+  envMap = pmremGenerator.fromScene(envScene).texture;
+  pmremGenerator.dispose();
+  envScene.clear();
+  console.log('✅ 环境贴图已生成');
+}
+generateEnvMap();
+
+export function getEnvMap() { return envMap; }
 
 export function getActiveCamera() { return state.activeCamera; }
 export function setIsLightOn(val) { state.isLightOn = val; }

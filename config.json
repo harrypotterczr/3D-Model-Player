@@ -8,6 +8,10 @@
     {
       "name": "机架",
       "file": "机架.obj"
+    },
+    {
+      "name": "NMRO-N后装配体",
+      "file": "NMRO-N_ASSEMBLY_REAR.ASM.gltf"
     }
   ]
 }

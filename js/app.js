@@ -49,13 +49,28 @@ async function initFromConfig() {
     const importBtn = modelList.querySelector('button:last-child');
 
     config.models.forEach(model => {
+      const wrapper = document.createElement('div');
+      wrapper.className = 'model-btn-wrapper';
+
       const btn = document.createElement('button');
       btn.className = 'static-model-btn';
       btn.textContent = model.name;
       const modelPath = `models/${model.file}`;
       btn.onclick = () => loadModel(modelPath);
       btn.dataset.modelPath = modelPath;
-      modelList.insertBefore(btn, importBtn);
+
+      const deleteBtn = document.createElement('span');
+      deleteBtn.className = 'model-btn-delete';
+      deleteBtn.textContent = '×';
+      deleteBtn.title = '删除此模型';
+      deleteBtn.onclick = function(e) {
+        e.stopPropagation();
+        wrapper.remove();
+      };
+
+      wrapper.appendChild(btn);
+      wrapper.appendChild(deleteBtn);
+      modelList.insertBefore(wrapper, importBtn);
     });
 
     // 加载第一个模型
